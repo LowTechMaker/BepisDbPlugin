@@ -29,10 +29,14 @@ try {
     $metadata = ($json -join "`n") | ConvertFrom-Json
     if (@($metadata.Items.ProjectReference).Count) { throw 'Shipping plugins must consume contracts/packages, not sibling projects.' }
     $sdk = @($metadata.Items.PackageReference | Where-Object Identity -EQ 'SceneGallery.PluginSdk')
-    if ($sdk.Count -ne 1 -or $sdk[0].Version -ne '1.3.0' -or $sdk[0].PrivateAssets -ne 'all' -or
+    if ($sdk.Count -ne 1 -or $sdk[0].Version -ne '2.0.0' -or $sdk[0].PrivateAssets -ne 'all' -or
         'runtime' -notin ($sdk[0].ExcludeAssets -split ';')) { throw 'SDK compile-only package contract changed.' }
-    foreach ($package in $metadata.Items.PackageReference | Where-Object Identity -Like 'SceneGallery.PluginCommon*') {
-        if ($package.Version -ne '0.2.0' -or $package.PrivateAssets -ne 'all') { throw "Invalid source package reference: $($package.Identity)" }
+    # Core is compile-only too: the app loads its own copy, so a second one in the plugin folder would split types.
+    $core = @($metadata.Items.PackageReference | Where-Object Identity -EQ 'SceneGallery.PluginCore')
+    if ($core.Count -ne 1 -or $core[0].Version -ne '1.0.0' -or $core[0].PrivateAssets -ne 'all' -or
+        'runtime' -notin ($core[0].ExcludeAssets -split ';')) { throw 'Core compile-only package contract changed.' }
+    if (@($metadata.Items.PackageReference | Where-Object { $_.Identity -like 'SceneGallery.*' -and $_.Identity -notin @('SceneGallery.PluginSdk', 'SceneGallery.PluginCore') }).Count) {
+        throw 'Unexpected SceneGallery package reference; this plugin uses only SceneGallery.PluginSdk and SceneGallery.PluginCore.'
     }
     $prefix = [IO.Path]::GetFullPath($root).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     foreach ($source in $metadata.Items.Compile) {
@@ -43,10 +47,23 @@ try {
     }
     $output = $metadata.Properties.TargetDir
     if (!(Test-Path -LiteralPath (Join-Path $output ($metadata.Properties.AssemblyName + '.dll')))) { throw 'Shipping output is missing.' }
-    foreach ($name in @('SceneGallery.PluginSdk.dll', 'SceneGallery.PluginCommon.dll', 'SceneGallery.PluginCommon.Secrets.dll',
+    foreach ($name in @('SceneGallery.PluginSdk.dll', 'SceneGallery.PluginCore.dll', 'Microsoft.Web.WebView2.Core.dll',
                          'NetArchTest.Rules.dll', 'Mono.Cecil.dll', 'KoikatsuSceneGallery.Core.dll')) {
         if (Get-ChildItem -LiteralPath $output -Filter $name -Recurse -File) { throw "Forbidden shipping dependency: $name" }
     }
+    # plugin.json is how the app finds the plugin; the SDK build targets must have produced it.
+    $manifestPath = Join-Path $output 'plugin.json'
+    if (!(Test-Path -LiteralPath $manifestPath)) { throw 'plugin.json is missing from the shipping output.' }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($manifest.assembly -ne ($metadata.Properties.AssemblyName + '.dll') -or $manifest.requires.sdk -ne '2.0' -or
+        $manifest.requires.core -ne '1.0' -or [string]::IsNullOrWhiteSpace($manifest.id) -or
+        [string]::IsNullOrWhiteSpace($manifest.entryType)) {
+        throw 'plugin.json does not describe this plugin for SDK 2.0 and Core 1.0.'
+    }
+    if (@($manifest.browserProfiles | Where-Object { $_.slot -eq 'account' -and $_.allowSeparate -eq $false }).Count -ne 1) {
+        throw "plugin.json must declare the unshared 'account' browser profile slot."
+    }
+    if ($Version -and $manifest.version -ne $Version) { throw "plugin.json version '$($manifest.version)' does not match -Version $Version." }
     foreach ($document in @('AGENTS.md', 'ARCHITECTURE.md', 'HANDOFF.md')) {
         $path = Join-Path $root $document
         if (!(Test-Path -LiteralPath $path)) { throw "Missing $document" }

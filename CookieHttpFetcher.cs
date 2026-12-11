@@ -10,36 +10,32 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
     private readonly HttpClient _http;
     private readonly RateLimiter _rateLimiter;
     private readonly Action<string> _log;
-    private readonly Action _markCookieSetupRequired;
     private readonly IReadOnlyList<TimeSpan> _retryDelays;
 
     public CookieHttpFetcher(
-        PluginSettings settings,
+        SessionCookies session,
         RateLimiter rateLimiter,
-        Action<string> log,
-        Action markCookieSetupRequired)
-        : this(settings, rateLimiter, log, markCookieSetupRequired, CreateHandler(settings))
+        Action<string> log)
+        : this(session, rateLimiter, log, CreateHandler(session))
     {
     }
 
     internal CookieHttpFetcher(
-        PluginSettings settings,
+        SessionCookies session,
         RateLimiter rateLimiter,
         Action<string> log,
-        Action markCookieSetupRequired,
         HttpMessageHandler handler,
         IReadOnlyList<TimeSpan>? retryDelays = null)
     {
         _rateLimiter = rateLimiter;
         _log = log;
-        _markCookieSetupRequired = markCookieSetupRequired;
         _retryDelays = retryDelays ?? RetryDelays;
         _http = new HttpClient(handler, disposeHandler: true)
         {
             Timeout = TimeSpan.FromSeconds(30),
         };
 
-        var userAgent = settings.UserAgent
+        var userAgent = session.UserAgent
             ?? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
         _http.DefaultRequestHeaders.Add("User-Agent", userAgent);
         _http.DefaultRequestHeaders.Add("Accept", "application/json, text/plain, */*");
@@ -47,10 +43,10 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
         _http.DefaultRequestHeaders.Add("Referer", "https://db.bepis.moe/");
     }
 
-    private static HttpMessageHandler CreateHandler(PluginSettings settings)
+    private static HttpMessageHandler CreateHandler(SessionCookies session)
     {
         var cookies = new CookieContainer();
-        if (settings.CfClearanceCookie is { Length: > 0 } cookie)
+        if (session.CfClearanceCookie is { Length: > 0 } cookie)
             cookies.Add(new Cookie("cf_clearance", cookie, "/", "db.bepis.moe"));
 
         return new SocketsHttpHandler
@@ -60,7 +56,7 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
         };
     }
 
-    public async Task<BepisDbCardData?> FetchCardAsync(string cardType, string numericId, CancellationToken ct)
+    public async Task<BepisDbFetchResult> FetchCardAsync(string cardType, string numericId, CancellationToken ct)
     {
         var url = $"{ApiBase}?cardType={cardType}&id={numericId}";
 
@@ -73,7 +69,7 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
                 using var response = await _http.GetAsync(url, ct).ConfigureAwait(false);
 
                 if (response.StatusCode == HttpStatusCode.NotFound)
-                    return null;
+                    return BepisDbFetchResult.NotFound;
 
                 var transient = response.StatusCode == HttpStatusCode.TooManyRequests
                                 || (int)response.StatusCode >= 500;
@@ -88,40 +84,39 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
                     }
 
                     _log($"BepisDB API returned {(int)response.StatusCode} for {cardType}_{numericId} after retries were exhausted.");
-                    return null;
+                    return BepisDbFetchResult.Failed;
                 }
 
                 var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
-                // Cloudflare is an authentication/setup state rather than a
-                // resource, schema, or transient API result, so it stays on its
-                // dedicated cookie-setup path.
+                // Cloudflare is an authentication state rather than a resource,
+                // schema, or transient API result, so it gets its own status:
+                // only a browser check by the user resolves it.
                 if (response.StatusCode == HttpStatusCode.Forbidden)
                 {
-                    HandleForbidden($"API request for {cardType}_{numericId}", json);
-                    return null;
+                    LogForbidden($"API request for {cardType}_{numericId}", json);
+                    return BepisDbFetchResult.ChallengeRequired;
                 }
 
                 if (!response.IsSuccessStatusCode)
                 {
                     LogSchemaError(cardType, numericId, $"HTTP {(int)response.StatusCode}", json);
-                    return null;
+                    return BepisDbFetchResult.Failed;
                 }
 
                 if (BepisDbResponseParser.IsCloudflareChallenge(json))
                 {
-                    _markCookieSetupRequired();
-                    _log("BepisDB API returned a Cloudflare challenge. Refreshing cookies is required.");
-                    return null;
+                    _log("BepisDB API returned a Cloudflare challenge. A browser check is required.");
+                    return BepisDbFetchResult.ChallengeRequired;
                 }
 
                 var parsed = BepisDbResponseParser.ParseCard(json);
                 if (parsed.SchemaError is { } error)
                 {
                     LogSchemaError(cardType, numericId, error, json);
-                    return null;
+                    return BepisDbFetchResult.Failed;
                 }
-                return parsed.Card;
+                return BepisDbFetchResult.Found(parsed.Card!);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -135,7 +130,7 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
             catch (OperationCanceledException ex)
             {
                 _log($"BepisDB API request timed out for {cardType}_{numericId}: {ex.Message}");
-                return null;
+                return BepisDbFetchResult.Failed;
             }
             catch (HttpRequestException ex) when (attempt < _retryDelays.Count)
             {
@@ -145,65 +140,20 @@ internal sealed class CookieHttpFetcher : IBepisDbFetcher
             catch (HttpRequestException ex)
             {
                 _log($"BepisDB API request failed for {cardType}_{numericId}: {ex.Message}");
-                return null;
+                return BepisDbFetchResult.Failed;
             }
         }
     }
 
-    public async Task<bool> HasUsableCookiesAsync(CancellationToken ct)
+    private void LogForbidden(string context, string body)
     {
-        using var lease = await _rateLimiter.AcquireAsync(ct).ConfigureAwait(false);
-
-        try
-        {
-            using var response = await _http.GetAsync($"{ApiBase}?cardType=KKSCENE&id=1", ct).ConfigureAwait(false);
-            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
-            if (response.StatusCode == HttpStatusCode.Forbidden)
-            {
-                HandleForbidden("cookie validation", body);
-                return false;
-            }
-
-            if (BepisDbResponseParser.IsCloudflareChallenge(body))
-            {
-                _markCookieSetupRequired();
-                _log("BepisDB cookie validation hit Cloudflare. Cookie setup is required before import.");
-                return false;
-            }
-
-            if (response.IsSuccessStatusCode)
-                return true;
-
-            _log($"BepisDB cookie validation could not confirm cookie usability: HTTP {(int)response.StatusCode}.");
-            return false;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException ex)
-        {
-            _log($"BepisDB cookie validation timed out; cookie is treated as unavailable: {ex.Message}");
-            return false;
-        }
-        catch (HttpRequestException ex)
-        {
-            _log($"BepisDB cookie validation request failed; cookie is treated as unavailable: {ex.Message}");
-            return false;
-        }
-    }
-
-    private void HandleForbidden(string context, string body)
-    {
-        _markCookieSetupRequired();
         if (BepisDbResponseParser.IsCloudflareChallenge(body))
         {
-            _log($"BepisDB {context} returned 403 with a confirmed Cloudflare challenge. Cookie setup is required.");
+            _log($"BepisDB {context} returned 403 with a confirmed Cloudflare challenge. A browser check is required.");
         }
         else
         {
-            _log($"BepisDB {context} returned 403 without Cloudflare challenge markers. Cookie setup is required; the response may indicate permissions or blocking.");
+            _log($"BepisDB {context} returned 403 without Cloudflare challenge markers. A browser check is required; the response may indicate permissions or blocking.");
         }
     }
 

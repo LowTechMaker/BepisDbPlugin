@@ -12,8 +12,9 @@ public sealed class ArchitectureTests
     {
         Type[] adapter = [typeof(BepisDbPlugin)];
         Type[] workflow = [typeof(BepisDbRuntime), typeof(BepisDbFetchCoordinator), typeof(BepisDbSessionOwner)];
-        Type[] transport = [typeof(IBepisDbFetcher), typeof(CookieHttpFetcher)];
-        Type[] storage = [typeof(ArtworkDiskCache), typeof(PluginSettings)];
+        Type[] transport = [typeof(IBepisDbFetcher), typeof(CookieHttpFetcher), typeof(BepisDbFetchResult), typeof(BepisDbFetchStatus)];
+        Type[] challenge = [typeof(IBepisDbChallengeSolver), typeof(BepisDbChallengeCookies), typeof(BepisDbWebViewChallengeSolver)];
+        Type[] storage = [typeof(ArtworkDiskCache), typeof(SessionCookies)];
         Type[] parsingAndMapping =
         [
             typeof(BepisDbFilenameParser), typeof(BepisDbAuthorFolderNameParser),
@@ -22,7 +23,7 @@ public sealed class ArchitectureTests
             typeof(BepisDbApiResponse), typeof(BepisDbApiData), typeof(BepisDbCardData),
             typeof(BepisDbUploader), typeof(BepisDbTag), typeof(BepisDbCardMetadata),
         ];
-        var expected = adapter.Concat(workflow).Concat(transport).Concat(storage).Concat(parsingAndMapping).ToArray();
+        var expected = adapter.Concat(workflow).Concat(transport).Concat(challenge).Concat(storage).Concat(parsingAndMapping).ToArray();
         var providerNamespace = typeof(BepisDbPlugin).Namespace!;
         var actual = PluginAssembly.GetTypes().Where(type => !type.IsNested &&
             (type.Namespace == providerNamespace ||
@@ -38,13 +39,17 @@ public sealed class ArchitectureTests
     [InlineData("^BepisDbPlugin$", "System.Text.Json")]
     [InlineData("^BepisDbPlugin$", "System.IO")]
     [InlineData("^BepisDbFetchCoordinator$", "System.Net.Http")]
-    [InlineData("^BepisDbFetchCoordinator$", "SceneGallery.PluginSdk.IPluginHost")]
+    [InlineData("^BepisDbFetchCoordinator$", "Microsoft.Web.WebView2")]
+    [InlineData("^BepisDbFetchCoordinator$", "SceneGallery.PluginCore.WebView")]
     [InlineData("^BepisDbFetchCoordinator$", "SceneGallery.Plugin.BepisDb.CookieHttpFetcher")]
     [InlineData("^BepisDbFetchCoordinator$", "SceneGallery.Plugin.BepisDb.BepisDbRuntime")]
-    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|PluginSettings)$", "SceneGallery.Plugin.BepisDb.BepisDbFetchCoordinator")]
-    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|PluginSettings)$", "SceneGallery.Plugin.BepisDb.BepisDbRuntime")]
-    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|PluginSettings)$", "SceneGallery.Plugin.BepisDb.BepisDbPlugin")]
-    [InlineData("^(ArtworkDiskCache|PluginSettings)$", "System.Net.Http")]
+    [InlineData("^BepisDbRuntime$", "Microsoft.Web.WebView2")]
+    [InlineData("^BepisDbRuntime$", "SceneGallery.PluginCore.WebView")]
+    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|SessionCookies)$", "SceneGallery.Plugin.BepisDb.BepisDbFetchCoordinator")]
+    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|SessionCookies)$", "SceneGallery.Plugin.BepisDb.BepisDbRuntime")]
+    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|SessionCookies)$", "SceneGallery.Plugin.BepisDb.BepisDbPlugin")]
+    [InlineData("^(CookieHttpFetcher|BepisDbSessionOwner|ArtworkDiskCache|SessionCookies)$", "SceneGallery.Plugin.BepisDb.BepisDbWebViewChallengeSolver")]
+    [InlineData("^(ArtworkDiskCache|SessionCookies)$", "System.Net.Http")]
     [InlineData("^BepisDbResponseParser$", "System.Net.Http")]
     [InlineData("^BepisDbResponseParser$", "System.IO")]
     [InlineData("^BepisDbResponseParser$", "SceneGallery.Plugin.BepisDb.ArtworkDiskCache")]
@@ -64,29 +69,24 @@ public sealed class ArchitectureTests
         Assert.Equal([typeof(BepisDbPlugin)], PluginAssembly.GetExportedTypes());
         var expectedCapabilities = new[]
         {
-            typeof(IFolderAuthorProvider), typeof(ICardImportProvider), typeof(IImportDestinationProvider),
-            typeof(ICookieSetupValidator), typeof(IPluginSettingsProvider), typeof(IDisposable),
+            typeof(IPlugin), typeof(IArtworkSource), typeof(IAuthorSource), typeof(IAsyncDisposable),
         };
         Assert.Equal(expectedCapabilities.SelectMany(type => type.GetInterfaces().Append(type)).Distinct().OrderBy(type => type.FullName),
             typeof(BepisDbPlugin).GetInterfaces().OrderBy(type => type.FullName));
         Assert.NotNull(typeof(BepisDbPlugin).GetConstructor(Type.EmptyTypes));
         Assert.Equal(new[]
         {
-            "ApplyCookies", "Dispose", "FetchArtworkInfoAsync", "GetArtworkUrl", "GetAuthorInfoAsync", "GetProfileUrl",
-            "GetSettingValue", "HasUsableCookiesAsync", "Initialize", "SetSettingValue", "TryParseArtworkFolderName",
-            "TryParseFilename", "TryParseFolderName", "TryParseUrl", "get_CompletionTitleHint", "get_CookieDomain",
-            "get_DestinationFolderName", "get_Name", "get_NeedsCookieSetup", "get_ProviderId", "get_Settings",
-            "get_SetupUrl", "get_UsesRatingFolders", "get_Version",
+            "DisposeAsync", "FetchAsync", "GetArtworkUrl", "GetAuthorAsync", "GetProfileUrl", "InitializeAsync",
+            "TryParseUrl", "get_CanRefresh", "get_Destination", "get_ProviderId",
         }, typeof(BepisDbPlugin).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance
             | System.Reflection.BindingFlags.DeclaredOnly).Select(method => method.Name).OrderBy(name => name, StringComparer.Ordinal));
-        Assert.All(PluginAssembly.GetTypes().Where(type => type.Namespace == "SceneGallery.PluginCommon"),
-            type => Assert.False(type.IsVisible, type.FullName));
         var references = PluginAssembly.GetReferencedAssemblies();
         Assert.DoesNotContain(references, reference => reference.Name!.StartsWith("SceneGallery.PluginCommon", StringComparison.Ordinal));
         Assert.DoesNotContain(references, reference => reference.Name is "NetArchTest.Rules" or "xunit.core");
         Assert.DoesNotContain(references, reference => reference.Name!.StartsWith("KoikatsuSceneGallery", StringComparison.Ordinal)
             || reference.Name.StartsWith("SceneGallery.Plugin.", StringComparison.Ordinal));
-        Assert.Equal(new Version(1, 0, 0, 0), Assert.Single(references, reference => reference.Name == "SceneGallery.PluginSdk").Version);
+        Assert.Equal(new Version(2, 0, 0, 0), Assert.Single(references, reference => reference.Name == "SceneGallery.PluginSdk").Version);
+        Assert.Equal(new Version(1, 0, 0, 0), Assert.Single(references, reference => reference.Name == "SceneGallery.PluginCore").Version);
     }
 
     [Fact]

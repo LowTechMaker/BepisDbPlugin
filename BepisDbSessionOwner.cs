@@ -3,46 +3,39 @@ namespace SceneGallery.Plugin.BepisDb;
 /// <summary>
 /// Owns cookie generations and fetcher leases. Replacing cookies retires a transport;
 /// normal retirement waits for its last lease, while plugin shutdown may force teardown.
-/// Authentication callbacks may only change the generation that is still current.
+/// A generation is current until the next <see cref="Replace"/>; only the current one may publish.
 /// </summary>
 internal sealed class BepisDbSessionOwner : IDisposable
 {
     private readonly object _gate = new();
-    private readonly Func<PluginSettings, Action, IBepisDbFetcher> _factory;
+    private readonly Func<SessionCookies, IBepisDbFetcher> _factory;
     private readonly HashSet<Generation> _generations = [];
     private Generation? _current;
     private long _nextGeneration;
     private bool _disposed;
 
-    internal BepisDbSessionOwner(PluginSettings settings, Func<PluginSettings, Action, IBepisDbFetcher> factory)
+    internal BepisDbSessionOwner(SessionCookies session, Func<SessionCookies, IBepisDbFetcher> factory)
     {
         _factory = factory;
-        Replace(settings, resetCookieSetup: false);
+        Replace(session);
     }
 
-    internal bool NeedsCookieSetup
+    internal long CurrentGenerationId
     {
-        get { lock (_gate) return _current is null || !_current.HasCookie || _current.CookieSetupRequired; }
+        get { lock (_gate) return _current?.Id ?? 0; }
     }
 
-    internal void Replace(PluginSettings settings, bool resetCookieSetup)
+    internal void Replace(SessionCookies session)
     {
         IBepisDbFetcher? retired = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            // The factory receives a detached snapshot, never the mutable settings document.
-            var snapshot = new PluginSettings
+            // The factory receives a detached snapshot, never the mutable session.
+            var next = new Generation(++_nextGeneration)
             {
-                CfClearanceCookie = settings.CfClearanceCookie,
-                UserAgent = settings.UserAgent,
-                DestinationFolderName = settings.DestinationFolderName,
+                Fetcher = _factory(session.Clone()),
             };
-            var next = new Generation(++_nextGeneration, !string.IsNullOrEmpty(snapshot.CfClearanceCookie))
-            {
-                CookieSetupRequired = !resetCookieSetup && (_current?.CookieSetupRequired ?? false),
-            };
-            next.Fetcher = _factory(snapshot, () => MarkCookieSetupRequired(next));
             var previous = _current;
             _current = next;
             _generations.Add(next);
@@ -67,15 +60,6 @@ internal sealed class BepisDbSessionOwner : IDisposable
         }
     }
 
-    internal void SetValidationResult(Lease lease, bool usable)
-    {
-        lock (_gate)
-        {
-            if (ReferenceEquals(_current, lease.Session))
-                _current.CookieSetupRequired = !usable;
-        }
-    }
-
     // Checking generation and publishing provider state form one synchronous operation.
     // An admitted producer may still publish after shutdown while persistence disposal is deferred.
     internal bool TryPublish(Lease lease, Action publish)
@@ -85,15 +69,6 @@ internal sealed class BepisDbSessionOwner : IDisposable
             if (!ReferenceEquals(_current, lease.Session)) return false;
             publish();
             return true;
-        }
-    }
-
-    private void MarkCookieSetupRequired(Generation generation)
-    {
-        lock (_gate)
-        {
-            if (!_disposed && ReferenceEquals(_current, generation))
-                generation.CookieSetupRequired = true;
         }
     }
 
@@ -142,13 +117,11 @@ internal sealed class BepisDbSessionOwner : IDisposable
         if (failures is not null) throw new AggregateException("BepisDB transport teardown failed.", failures);
     }
 
-    internal sealed class Generation(long id, bool hasCookie)
+    internal sealed class Generation(long id)
     {
         internal long Id { get; } = id;
-        internal bool HasCookie { get; } = hasCookie;
         internal IBepisDbFetcher Fetcher { get; set; } = null!;
         internal int LeaseCount;
-        internal bool CookieSetupRequired;
         internal bool Retired;
         internal bool Disposed;
     }
@@ -158,7 +131,6 @@ internal sealed class BepisDbSessionOwner : IDisposable
         private BepisDbSessionOwner? _owner = owner;
         internal Generation Session { get; } = session;
         internal long GenerationId => Session.Id;
-        internal bool HasCookie => Session.HasCookie;
         internal IBepisDbFetcher Fetcher => Session.Fetcher;
         public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Release(Session);
     }

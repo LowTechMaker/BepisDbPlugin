@@ -2,15 +2,17 @@ using System.Text.Json;
 
 namespace SceneGallery.Plugin.BepisDb.Tests;
 
+/// <summary>The Cloudflare cookie is the only secret the plugin owns; these cover how it is stored and migrated.</summary>
 public sealed class PluginSettingsSecretStorageTests
 {
-    private const string TestSecret = "test-secret-value";
+    private const string TestSecret = "test-cf-clearance-value";
 
     [Fact]
-    public void LegacyPlaintext_LoadsWithoutRewriteAndNextSaveEncryptsIt()
+    public void LegacySettingsFile_LoadsWithoutRewriteAndSaveWritesAnEncryptedSessionFile()
     {
         using var directory = new SecretStorageTempDirectory();
-        var path = Path.Combine(directory.Path, "settings.json");
+        var legacyPath = Path.Combine(directory.Path, SessionCookies.LegacyFileName);
+        var sessionPath = Path.Combine(directory.Path, SessionCookies.FileName);
         var legacyJson = $$"""
             {
               "cfClearanceCookie": "{{TestSecret}}",
@@ -18,28 +20,43 @@ public sealed class PluginSettingsSecretStorageTests
               "destinationFolderName": "TestBepis"
             }
             """;
-        File.WriteAllText(path, legacyJson);
+        File.WriteAllText(legacyPath, legacyJson);
 
-        var settings = PluginSettings.Load(directory.Path, _ => { });
+        var session = SessionCookies.Load(directory.Path, _ => { });
 
-        Assert.Equal(TestSecret, settings.CfClearanceCookie);
-        Assert.Equal("test-agent", settings.UserAgent);
-        Assert.Equal("TestBepis", settings.DestinationFolderName);
-        Assert.Equal(legacyJson, File.ReadAllText(path));
+        Assert.Equal(TestSecret, session.CfClearanceCookie);
+        Assert.Equal("test-agent", session.UserAgent);
+        Assert.False(File.Exists(sessionPath));
 
-        settings.Save(directory.Path, _ => { });
+        session.Save(directory.Path, _ => { });
 
-        var persistedValue = ReadSecret(path);
+        var persistedValue = ReadSecret(sessionPath);
         Assert.StartsWith(DpapiSecretProtector.Prefix, persistedValue);
-        Assert.DoesNotContain(TestSecret, File.ReadAllText(path));
-        Assert.Equal(TestSecret, PluginSettings.Load(directory.Path, _ => { }).CfClearanceCookie);
+        Assert.DoesNotContain(TestSecret, File.ReadAllText(sessionPath));
+        Assert.Equal(TestSecret, SessionCookies.Load(directory.Path, _ => { }).CfClearanceCookie);
+        // The 1.x file stays as it was, so rolling back to the old plugin still works.
+        Assert.Equal(legacyJson, File.ReadAllText(legacyPath));
+    }
+
+    [Fact]
+    public void SessionFile_TakesPrecedenceOverTheLegacyFile()
+    {
+        using var directory = new SecretStorageTempDirectory();
+        File.WriteAllText(Path.Combine(directory.Path, SessionCookies.LegacyFileName),
+            """{"cfClearanceCookie":"old-cookie","userAgent":"old-agent"}""");
+        new SessionCookies { CfClearanceCookie = "new-cookie", UserAgent = "new-agent" }.Save(directory.Path, _ => { });
+
+        var loaded = SessionCookies.Load(directory.Path, _ => { });
+
+        Assert.Equal("new-cookie", loaded.CfClearanceCookie);
+        Assert.Equal("new-agent", loaded.UserAgent);
     }
 
     [Fact]
     public void TamperedCiphertext_LoadsAsUnsetAndLogsSafeWarning()
     {
         using var directory = new SecretStorageTempDirectory();
-        var path = Path.Combine(directory.Path, "settings.json");
+        var path = Path.Combine(directory.Path, SessionCookies.FileName);
         var encryptedValue = DpapiSecretProtector.Protect(TestSecret)!;
         var bytes = Convert.FromBase64String(encryptedValue[DpapiSecretProtector.Prefix.Length..]);
         bytes[^1] ^= 0xff;
@@ -47,9 +64,9 @@ public sealed class PluginSettingsSecretStorageTests
         File.WriteAllText(path, $$"""{"cfClearanceCookie":"{{tamperedValue}}"}""");
         var logs = new List<string>();
 
-        var settings = PluginSettings.Load(directory.Path, logs.Add);
+        var session = SessionCookies.Load(directory.Path, logs.Add);
 
-        Assert.Null(settings.CfClearanceCookie);
+        Assert.Null(session.CfClearanceCookie);
         var warning = Assert.Single(logs);
         Assert.Equal(
             "WARNING: Secret setting 'cfClearanceCookie' could not be decrypted (DPAPI decryption failed). It may belong to a different computer or Windows user; configure it again.",
@@ -62,14 +79,29 @@ public sealed class PluginSettingsSecretStorageTests
     public void NullAndEmpty_AreNotTaggedAsProtectedValues()
     {
         using var directory = new SecretStorageTempDirectory();
-        var path = Path.Combine(directory.Path, "settings.json");
+        var path = Path.Combine(directory.Path, SessionCookies.FileName);
 
-        new PluginSettings { CfClearanceCookie = null }.Save(directory.Path, _ => { });
+        new SessionCookies { CfClearanceCookie = null }.Save(directory.Path, _ => { });
         using (var nullDocument = JsonDocument.Parse(File.ReadAllText(path)))
             Assert.False(nullDocument.RootElement.TryGetProperty("cfClearanceCookie", out _));
 
-        new PluginSettings { CfClearanceCookie = "" }.Save(directory.Path, _ => { });
+        new SessionCookies { CfClearanceCookie = "" }.Save(directory.Path, _ => { });
         Assert.Equal("", ReadSecret(path));
+    }
+
+    [Fact]
+    public void UnreadableSessionFile_FallsBackToTheLegacyFile()
+    {
+        using var directory = new SecretStorageTempDirectory();
+        File.WriteAllText(Path.Combine(directory.Path, SessionCookies.FileName), "{ not json");
+        File.WriteAllText(Path.Combine(directory.Path, SessionCookies.LegacyFileName),
+            """{"cfClearanceCookie":"legacy-cookie"}""");
+        var logs = new List<string>();
+
+        var session = SessionCookies.Load(directory.Path, logs.Add);
+
+        Assert.Equal("legacy-cookie", session.CfClearanceCookie);
+        Assert.Contains(logs, message => message.Contains(SessionCookies.FileName, StringComparison.Ordinal));
     }
 
     private static string ReadSecret(string path)
