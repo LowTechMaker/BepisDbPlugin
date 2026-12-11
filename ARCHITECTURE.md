@@ -1,6 +1,6 @@
 # BepisDB 插件架構
 
-此插件使用 `SceneGallery.PluginSdk 2.0.0` 與 `SceneGallery.PluginCore 1.0.0`（ADR-005）。兩者都是 compile-only，runtime 由宿主提供唯一實體；插件目錄只有本插件 DLL 與建置產生的 `plugin.json`。新增功能應沿既有分層擴充；不建立跨 provider 的通用基底類別。所有 implementation type 都是 internal，只有 `BepisDbPlugin` 對 host 公開。
+此插件使用 `SceneGallery.PluginSdk 2.1.0` 與 `SceneGallery.PluginCore 1.0.0`（ADR-005）。兩者都是 compile-only，runtime 由宿主提供唯一實體；插件目錄只有本插件 DLL 與建置產生的 `plugin.json`。新增功能應沿既有分層擴充；不建立跨 provider 的通用基底類別。所有 implementation type 都是 internal，只有 `BepisDbPlugin` 對 host 公開。
 
 ## 依賴與責任
 

@@ -29,7 +29,7 @@ try {
     $metadata = ($json -join "`n") | ConvertFrom-Json
     if (@($metadata.Items.ProjectReference).Count) { throw 'Shipping plugins must consume contracts/packages, not sibling projects.' }
     $sdk = @($metadata.Items.PackageReference | Where-Object Identity -EQ 'SceneGallery.PluginSdk')
-    if ($sdk.Count -ne 1 -or $sdk[0].Version -ne '2.0.0' -or $sdk[0].PrivateAssets -ne 'all' -or
+    if ($sdk.Count -ne 1 -or $sdk[0].Version -ne '2.1.0' -or $sdk[0].PrivateAssets -ne 'all' -or
         'runtime' -notin ($sdk[0].ExcludeAssets -split ';')) { throw 'SDK compile-only package contract changed.' }
     # Core is compile-only too: the app loads its own copy, so a second one in the plugin folder would split types.
     $core = @($metadata.Items.PackageReference | Where-Object Identity -EQ 'SceneGallery.PluginCore')
@@ -55,10 +55,10 @@ try {
     $manifestPath = Join-Path $output 'plugin.json'
     if (!(Test-Path -LiteralPath $manifestPath)) { throw 'plugin.json is missing from the shipping output.' }
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($manifest.assembly -ne ($metadata.Properties.AssemblyName + '.dll') -or $manifest.requires.sdk -ne '2.0' -or
+    if ($manifest.assembly -ne ($metadata.Properties.AssemblyName + '.dll') -or $manifest.requires.sdk -ne '2.1' -or
         $manifest.requires.core -ne '1.0' -or [string]::IsNullOrWhiteSpace($manifest.id) -or
         [string]::IsNullOrWhiteSpace($manifest.entryType)) {
-        throw 'plugin.json does not describe this plugin for SDK 2.0 and Core 1.0.'
+        throw 'plugin.json does not describe this plugin for SDK 2.1 and Core 1.0.'
     }
     if (@($manifest.browserProfiles | Where-Object { $_.slot -eq 'account' -and $_.allowSeparate -eq $false }).Count -ne 1) {
         throw "plugin.json must declare the unshared 'account' browser profile slot."

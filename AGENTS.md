@@ -7,7 +7,7 @@
 - 新增 top-level implementation type 時，先將它放入 `ArchitectureTests.EveryProviderType_HasAnExplicitArchitecturalHome` 的責任群組，再檢查對應層的依賴限制；不得用新型別繞過既有 NetArchTest selector。
 - 依 [架構](ARCHITECTURE.md) 的擴充位置與依賴方向修改。需改變既有邊界時，先記錄問題、替代方案、相容性影響，再同步更新架構文件及能證明規則有效的測試；不可只為讓 CI 通過而刪除約束或放寬 type selector。
 - 修 bug 先建立可重現的失敗測試，記錄原版失敗與新版通過。純搬移不改原有 assertion；保持 provider ID、設定鍵、快取 JSON 與發布檔名相容。
-- 套件參考固定 `SceneGallery.PluginSdk 2.0.0` 與 `SceneGallery.PluginCore 1.0.0`，兩者都是 compile-only（`PrivateAssets=all`、`ExcludeAssets=runtime`）；runtime 唯一來源是 host。同步檢查專案、架構測試與 `eng/Verify-Plugin.ps1`。
+- 套件參考固定 `SceneGallery.PluginSdk 2.1.0` 與 `SceneGallery.PluginCore 1.0.0`，兩者都是 compile-only（`PrivateAssets=all`、`ExcludeAssets=runtime`）；runtime 唯一來源是 host。同步檢查專案、架構測試與 `eng/Verify-Plugin.ps1`。
 - 插件身分由建置產生的 `plugin.json` 決定；`SceneGalleryPluginId=bepisdb` 不可更改，它是資料夾鍵。不要手寫 manifest，也不要在程式碼裡重複名稱／版本。
 - 瀏覽器 profile 只有一個 slot `account`，`AllowSeparate=false`：Cloudflare clearance 只屬於本插件，不與 Pixiv／Fanbox 共用。WebView2 型別只能出現在 `BepisDbWebViewChallengeSolver`，runtime 與 coordinator 不得依賴。
 - 共享 fetch 只接受 runtime shutdown token；caller 取消只影響自己的 `WaitAsync`。每筆 fetch 保有 session lease；舊 generation 不得污染新 cookies 或發布新 cache 狀態。
